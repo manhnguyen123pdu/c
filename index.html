@@ -17,7 +17,6 @@
     .panel h2{font-size:18px;margin:0 0 15px}
     .stage{position:relative;background:#0b1220;border-radius:14px;overflow:hidden;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center}
     video,.preview{width:100%;height:100%;object-fit:contain;display:block}
-    /* Lật ngang khi dùng camera trước (selfie) */
     video.mirror{transform:scaleX(-1)}
     .placeholder{color:#cbd5e1;text-align:center;padding:20px;line-height:1.6}
     .placeholder span{font-size:42px;display:block;margin-bottom:8px}
@@ -38,8 +37,6 @@
     .status{font-size:13px;color:var(--muted);margin:12px 2px 0;min-height:18px}
     footer{text-align:center;color:#94a3b8;font-size:12px;margin:22px 0}
     @media(max-width:760px){.page{margin:24px auto}.layout{grid-template-columns:1fr}.panel{padding:16px}}
-
-    /* Ghi chú */
     .note-field{margin-top:14px}
     .note-field label{display:block;font-size:13px;font-weight:700;color:#334155;margin-bottom:6px}
     .note-field input{
@@ -64,7 +61,6 @@
           <div class="placeholder" id="cameraPlaceholder"><span>📷</span>Nhấn “Bật camera” để bắt đầu<br/>hoặc chọn ảnh có sẵn từ thiết bị</div>
         </div>
 
-        <!-- Dòng nhập ghi chú -->
         <div class="note-field">
           <label for="noteInput">Ghi chú check-in</label>
           <input id="noteInput" type="text" maxlength="120" placeholder="Ví dụ: Có mặt tại văn phòng, đi công tác..." autocomplete="off" />
@@ -73,7 +69,6 @@
         <div class="actions">
           <button class="primary" id="startCamera">▶ Bật camera</button>
           <button class="secondary" id="capture" disabled>● Chụp check-in</button>
-          <!-- Nút đổi camera trước/sau -->
           <button class="darkbtn" id="switchCamera" disabled>🔄 Đổi camera</button>
           <button class="darkbtn" id="stopCamera" disabled>■ Tắt camera</button>
           <label class="upload-label" for="fileInput">↑ Chọn ảnh</label>
@@ -127,12 +122,8 @@
     let currentBlob = null;
     let currentObjectUrl = null;
     let currentNote = '';
-
-    // Trạng thái camera
-    let currentFacing = 'environment'; // 'environment' = sau, 'user' = trước
-    let videoDevices = [];             // danh sách camera (nếu có nhiều)
-    let deviceIndex = 0;               // chỉ số camera đang dùng
-    let hasMultipleCameras = false;
+    let currentFacing = 'environment'; // 'environment' | 'user'
+    let isSwitching = false;
 
     function formatDateTime(date) {
       return new Intl.DateTimeFormat('vi-VN', {
@@ -142,8 +133,46 @@
     }
 
     function updateMirror() {
-      // Camera trước: lật ngang khung xem trước cho giống gương
       video.classList.toggle('mirror', currentFacing === 'user');
+    }
+
+    // Giải phóng luồng cũ hoàn toàn, chờ phần cứng nhả
+    function releaseOldStream() {
+      return new Promise((resolve) => {
+        if (cameraStream) {
+          cameraStream.getTracks().forEach(track => track.stop());
+          cameraStream = null;
+        }
+        video.srcObject = null;
+        // Chờ 150ms cho trình duyệt di động giải phóng phần cứng camera
+        setTimeout(resolve, 150);
+      });
+    }
+
+    // Lấy luồng camera với facingMode, thử exact trước rồi fallback ideal
+    async function getStream(facing) {
+      // Thử exact trước
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: { exact: facing },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 }
+          }
+        });
+      } catch (err) {
+        console.warn('exact facingMode thất bại, thử ideal:', err.name);
+        // Fallback: ideal
+        return await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: { ideal: facing },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 }
+          }
+        });
+      }
     }
 
     function stopCamera() {
@@ -159,42 +188,22 @@
       switchButton.disabled = true;
       stopButton.disabled = true;
       startButton.disabled = false;
+      isSwitching = false;
     }
 
-    // Liệt kê các camera có sẵn (cần quyền camera trước để thấy nhãn)
-    async function loadVideoDevices() {
-      if (!navigator.mediaDevices?.enumerateDevices) return;
-      try {
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        videoDevices = devices.filter(d => d.kind === 'videoinput');
-        hasMultipleCameras = videoDevices.length > 1;
-      } catch (e) {
-        videoDevices = [];
-        hasMultipleCameras = false;
-      }
-    }
-
-    async function startCamera(facing = currentFacing) {
+    async function startCamera(facing = 'environment') {
       if (!navigator.mediaDevices?.getUserMedia) {
         statusText.textContent = 'Trình duyệt không hỗ trợ camera hoặc trang web chưa chạy trên HTTPS/localhost.';
         return;
       }
-      // Dừng stream cũ (nếu đang chạy) trước khi mở camera mới
-      if (cameraStream) {
-        cameraStream.getTracks().forEach(track => track.stop());
-        cameraStream = null;
-      }
       try {
         statusText.textContent = 'Đang kết nối camera...';
+        // Giải phóng luồng cũ nếu có
+        await releaseOldStream();
+
         currentFacing = facing;
-        cameraStream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: {
-            facingMode: { ideal: facing },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 }
-          }
-        });
+        cameraStream = await getStream(facing);
+
         video.srcObject = cameraStream;
         video.hidden = false;
         cameraPlaceholder.hidden = true;
@@ -202,15 +211,9 @@
         await video.play();
 
         captureButton.disabled = false;
+        switchButton.disabled = false;
         stopButton.disabled = false;
         startButton.disabled = true;
-
-        // Sau khi có quyền, kiểm tra xem thiết bị có nhiều camera không
-        await loadVideoDevices();
-        // Ưu tiên hiển thị nút đổi camera nếu có nhiều camera
-        switchButton.disabled = !hasMultipleCameras && videoDevices.length < 2
-          ? false  // vẫn cho phép thử đổi facingMode (một số máy báo 1 device nhưng vẫn đổi được)
-          : false;
 
         statusText.textContent = currentFacing === 'user'
           ? 'Đang dùng camera trước. Nhấn “Đổi camera” để quay lại camera sau.'
@@ -219,53 +222,53 @@
         let message = 'Không thể mở camera.';
         if (error.name === 'NotAllowedError') message = 'Bạn chưa cấp quyền sử dụng camera. Hãy cho phép camera trong trình duyệt.';
         if (error.name === 'NotFoundError') message = 'Không tìm thấy camera trên thiết bị.';
-        if (error.name === 'OverconstrainedError') message = 'Thiết bị không hỗ trợ camera này. Hãy thử đổi camera.';
+        if (error.name === 'OverconstrainedError') message = 'Thiết bị không hỗ trợ camera này.';
         statusText.textContent = message;
         stopCamera();
       }
     }
 
-    // Xoay vòng camera: ưu tiên đổi facingMode; nếu thiết bị có nhiều deviceId thì xoay theo deviceId
     async function switchCamera() {
-      if (!cameraStream) return;
+      if (!cameraStream || isSwitching) return;
+      isSwitching = true;
+      switchButton.disabled = true;
+      captureButton.disabled = true;
 
-      // Nếu có nhiều camera vật lý -> xoay theo deviceId để chắc chắn đổi được
-      if (videoDevices.length > 1) {
-        deviceIndex = (deviceIndex + 1) % videoDevices.length;
-        const device = videoDevices[deviceIndex];
-        // Cập nhật facing ước lượng dựa trên nhãn (không đáng tin tuyệt đối)
-        const label = (device.label || '').toLowerCase();
-        if (label.includes('front') || label.includes('trước') || label.includes('selfie')) {
-          currentFacing = 'user';
-        } else if (label.includes('back') || label.includes('sau') || label.includes('rear')) {
-          currentFacing = 'environment';
-        } else {
-          // Không rõ -> đảo trạng thái hiện tại
-          currentFacing = currentFacing === 'user' ? 'environment' : 'user';
-        }
-
-        if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
-        try {
-          statusText.textContent = 'Đang chuyển camera...';
-          cameraStream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
-            video: { deviceId: { exact: device.deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
-          });
-          video.srcObject = cameraStream;
-          updateMirror();
-          await video.play();
-          statusText.textContent = `Đã chuyển sang camera ${deviceIndex + 1}/${videoDevices.length}.`;
-        } catch (err) {
-          statusText.textContent = 'Không chuyển được camera. Đang thử lại bằng facingMode...';
-          // fallback: đổi facingMode
-          await startCamera(currentFacing === 'user' ? 'environment' : 'user');
-        }
-        return;
-      }
-
-      // Chỉ có 1 camera (hoặc không rõ) -> đổi facingMode
       const nextFacing = currentFacing === 'user' ? 'environment' : 'user';
-      await startCamera(nextFacing);
+      statusText.textContent = 'Đang chuyển camera...';
+
+      try {
+        // Giải phóng luồng cũ trước khi yêu cầu luồng mới
+        await releaseOldStream();
+
+        // Giữ video hiển thị (không hiện placeholder) để tránh nhấp nháy
+        cameraStream = await getStream(nextFacing);
+        currentFacing = nextFacing;
+
+        video.srcObject = cameraStream;
+        video.hidden = false;
+        cameraPlaceholder.hidden = true;
+        updateMirror();
+        await video.play();
+
+        captureButton.disabled = false;
+        switchButton.disabled = false;
+        statusText.textContent = currentFacing === 'user'
+          ? 'Đã chuyển sang camera trước.'
+          : 'Đã chuyển sang camera sau.';
+      } catch (err) {
+        console.error('Lỗi chuyển camera:', err);
+        statusText.textContent = 'Không chuyển được camera. Hãy thử tắt rồi bật lại camera.';
+        // Khôi phục trạng thái nút nếu vẫn còn stream
+        if (cameraStream) {
+          captureButton.disabled = false;
+          switchButton.disabled = false;
+        } else {
+          stopCamera();
+        }
+      } finally {
+        isSwitching = false;
+      }
     }
 
     function drawStamp(source, width, height, date, note, mirror) {
@@ -273,7 +276,6 @@
       canvas.height = height;
       ctx.clearRect(0, 0, width, height);
 
-      // Nếu là camera trước (mirror) thì lật ảnh khi vẽ để khớp với khung xem trước
       ctx.save();
       if (mirror) {
         ctx.translate(width, 0);
@@ -298,7 +300,6 @@
       const badgeWidth = ctx.measureText(badgeText).width + 30 * scale;
       const badgeHeight = 42 * scale;
 
-      // Đo ghi chú (cắt bớt nếu quá dài)
       const maxNoteWidth = Math.min(width - padding * 2 - 20 * scale, 520 * scale);
       let displayNote = noteText;
       if (displayNote) {
@@ -378,7 +379,7 @@
       if (!cameraStream || !video.videoWidth) return;
       const createdAt = new Date();
       const note = noteInput.value;
-      const mirror = currentFacing === 'user'; // camera trước -> lật ảnh cho khớp khung xem trước
+      const mirror = currentFacing === 'user';
       drawStamp(video, video.videoWidth, video.videoHeight, createdAt, note, mirror);
       showResult(createdAt, note);
     }
@@ -390,7 +391,6 @@
       image.onload = () => {
         const createdAt = new Date();
         const note = noteInput.value;
-        // Ảnh chọn từ thiết bị: không lật
         drawStamp(image, image.naturalWidth, image.naturalHeight, createdAt, note, false);
         showResult(createdAt, note);
         URL.revokeObjectURL(imageUrl);
