@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Check-in Camera</title>
+  <style>
+    :root{--primary:#2563eb;--dark:#0f172a;--muted:#64748b;--line:#e2e8f0;--bg:#f4f7fb}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--dark);font-family:Inter,Arial,sans-serif;min-height:100vh}
+    .page{width:min(1080px,94%);margin:36px auto}
+    header{text-align:center;margin-bottom:26px}
+    header h1{font-size:clamp(27px,4vw,38px);margin:0 0 8px;letter-spacing:-.7px}
+    header p{margin:0;color:var(--muted);font-size:15px}
+    .layout{display:grid;grid-template-columns:1fr 1fr;gap:22px;align-items:start}
+    .panel{background:#fff;border:1px solid var(--line);border-radius:20px;padding:20px;box-shadow:0 8px 28px #0f172a0a}
+    .panel h2{font-size:18px;margin:0 0 15px}
+    .stage{position:relative;background:#0b1220;border-radius:14px;overflow:hidden;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center}
+    video,.preview{width:100%;height:100%;object-fit:contain;display:block}
+    .placeholder{color:#cbd5e1;text-align:center;padding:20px;line-height:1.6}
+    .placeholder span{font-size:42px;display:block;margin-bottom:8px}
+    .actions{display:flex;flex-wrap:wrap;gap:9px;margin-top:15px}
+    button,.upload-label{border:0;border-radius:11px;padding:12px 16px;font-size:14px;font-weight:700;cursor:pointer;transition:.2s;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+    button:disabled{opacity:.45;cursor:not-allowed}
+    .primary{background:var(--primary);color:white}.primary:hover{background:#1d4ed8}
+    .secondary,.upload-label{background:#eff6ff;color:#1d4ed8}.secondary:hover,.upload-label:hover{background:#dbeafe}
+    .darkbtn{background:#e2e8f0;color:#334155}.danger{background:#fee2e2;color:#b91c1c}
+    input[type=file]{display:none}
+    .hint{font-size:12px;color:var(--muted);line-height:1.55;margin:12px 2px 0}
+    .preview-wrap{background:#f8fafc;border:1px dashed #cbd5e1;border-radius:14px;min-height:270px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+    .preview{object-fit:contain;max-height:520px}
+    .empty-preview{color:#94a3b8;text-align:center;padding:28px;line-height:1.6}
+    .meta{margin-top:14px;padding:13px 14px;background:#f8fafc;border-radius:12px;display:none}
+    .meta strong{display:block;font-size:14px;margin-bottom:5px}.meta span{font-size:13px;color:var(--muted)}
+    .download{width:100%;margin-top:14px;padding:14px;font-size:15px}
+    .status{font-size:13px;color:var(--muted);margin:12px 2px 0;min-height:18px}
+    footer{text-align:center;color:#94a3b8;font-size:12px;margin:22px 0}
+    @media(max-width:760px){.page{margin:24px auto}.layout{grid-template-columns:1fr}.panel{padding:16px}}
+
+    /* Ghi chú */
+    .note-field{margin-top:14px}
+    .note-field label{display:block;font-size:13px;font-weight:700;color:#334155;margin-bottom:6px}
+    .note-field input{
+      width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:11px;
+      font-size:14px;font-family:inherit;color:var(--dark);background:#f8fafc;outline:none;transition:.2s
+    }
+    .note-field input:focus{border-color:var(--primary);background:#fff;box-shadow:0 0 0 3px #2563eb1a}
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header>
+      <h1>📸 Check-in Camera</h1>
+      <p>Chụp ảnh check-in, tự động đóng dấu ngày giờ và tải ảnh về thiết bị</p>
+    </header>
+
+    <section class="layout">
+      <div class="panel">
+        <h2>1. Chụp ảnh check-in</h2>
+        <div class="stage">
+          <video id="video" autoplay playsinline muted hidden></video>
+          <div class="placeholder" id="cameraPlaceholder"><span>📷</span>Nhấn “Bật camera” để bắt đầu<br/>hoặc chọn ảnh có sẵn từ thiết bị</div>
+        </div>
+
+        <!-- Dòng nhập ghi chú -->
+        <div class="note-field">
+          <label for="noteInput">Ghi chú check-in</label>
+          <input id="noteInput" type="text" maxlength="120" placeholder="Ví dụ: Có mặt tại văn phòng, đi công tác..." autocomplete="off" />
+        </div>
+
+        <div class="actions">
+          <button class="primary" id="startCamera">▶ Bật camera</button>
+          <button class="secondary" id="capture" disabled>● Chụp check-in</button>
+          <button class="darkbtn" id="stopCamera" disabled>■ Tắt camera</button>
+          <label class="upload-label" for="fileInput">↑ Chọn ảnh</label>
+          <input id="fileInput" type="file" accept="image/*" />
+        </div>
+        <p class="hint">Trên điện thoại, camera sau sẽ được ưu tiên. Trình duyệt cần được cấp quyền camera; khi đưa website lên mạng, hãy sử dụng HTTPS.</p>
+        <div class="status" id="status" aria-live="polite"></div>
+      </div>
+
+      <div class="panel">
+        <h2>2. Ảnh check-in của bạn</h2>
+        <div class="preview-wrap" id="previewWrap">
+          <div class="empty-preview" id="emptyPreview">Ảnh sau khi chụp sẽ hiển thị tại đây<br/>Ngày, giờ và ghi chú check-in sẽ được ghi trực tiếp lên ảnh</div>
+          <img class="preview" id="preview" alt="Ảnh check-in" hidden />
+        </div>
+        <div class="meta" id="meta">
+          <strong>Thời gian check-in</strong>
+          <span id="checkinTime"></span>
+          <strong style="margin-top:10px">Ghi chú</strong>
+          <span id="checkinNote">—</span>
+        </div>
+        <button class="primary download" id="download" disabled>↓ Tải ảnh check-in về máy</button>
+        <p class="hint">Ảnh được xử lý ngay trên trình duyệt. Trang web không tự lưu ảnh hoặc gửi ảnh lên máy chủ.</p>
+      </div>
+    </section>
+    <footer>Check-in Camera · Ảnh chỉ được lưu khi bạn nhấn nút tải về</footer>
+  </main>
+
+  <canvas id="canvas" hidden></canvas>
+
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const cameraPlaceholder = document.getElementById('cameraPlaceholder');
+    const preview = document.getElementById('preview');
+    const emptyPreview = document.getElementById('emptyPreview');
+    const startButton = document.getElementById('startCamera');
+    const captureButton = document.getElementById('capture');
+    const stopButton = document.getElementById('stopCamera');
+    const downloadButton = document.getElementById('download');
+    const fileInput = document.getElementById('fileInput');
+    const noteInput = document.getElementById('noteInput');
+    const statusText = document.getElementById('status');
+    const meta = document.getElementById('meta');
+    const checkinTime = document.getElementById('checkinTime');
+    const checkinNote = document.getElementById('checkinNote');
+
+    let cameraStream = null;
+    let currentBlob = null;
+    let currentObjectUrl = null;
+    let currentNote = '';
+
+    function formatDateTime(date) {
+      return new Intl.DateTimeFormat('vi-VN', {
+        weekday: 'long', year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+      }).format(date);
+    }
+
+    function stopCamera() {
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(track => track.stop());
+        cameraStream = null;
+      }
+      video.srcObject = null;
+      video.hidden = true;
+      cameraPlaceholder.hidden = false;
+      captureButton.disabled = true;
+      stopButton.disabled = true;
+      startButton.disabled = false;
+    }
+
+    async function startCamera() {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        statusText.textContent = 'Trình duyệt không hỗ trợ camera hoặc trang web chưa chạy trên HTTPS/localhost.';
+        return;
+      }
+      try {
+        statusText.textContent = 'Đang kết nối camera...';
+        cameraStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+        });
+        video.srcObject = cameraStream;
+        video.hidden = false;
+        cameraPlaceholder.hidden = true;
+        await video.play();
+        captureButton.disabled = false;
+        stopButton.disabled = false;
+        startButton.disabled = true;
+        statusText.textContent = 'Camera đã sẵn sàng. Hãy căn chỉnh rồi nhấn “Chụp check-in”.';
+      } catch (error) {
+        let message = 'Không thể mở camera.';
+        if (error.name === 'NotAllowedError') message = 'Bạn chưa cấp quyền sử dụng camera. Hãy cho phép camera trong trình duyệt.';
+        if (error.name === 'NotFoundError') message = 'Không tìm thấy camera trên thiết bị.';
+        statusText.textContent = message;
+        stopCamera();
+      }
+    }
+
+    function drawStamp(source, width, height, date, note) {
+      canvas.width = width;
+      canvas.height = height;
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(source, 0, 0, width, height);
+
+      const scale = Math.max(1, width / 1000);
+      const padding = 22 * scale;
+      const badgeFont = 22 * scale;
+      const dateFont = 19 * scale;
+      const noteFont = 17 * scale;
+      const lineHeight = 29 * scale;
+      const noteLineHeight = 25 * scale;
+      const dateText = formatDateTime(date);
+      const badgeText = 'CHECK';
+      const noteText = (note || '').trim();
+
+      ctx.save();
+      ctx.font = `bold ${badgeFont}px Arial, sans-serif`;
+      const badgeWidth = ctx.measureText(badgeText).width + 30 * scale;
+      const badgeHeight = 42 * scale;
+
+      // Đo ghi chú (cắt bớt nếu quá dài) để tính kích thước panel
+      const maxNoteWidth = Math.min(width - padding * 2 - 20 * scale, 520 * scale);
+      let displayNote = noteText;
+      if (displayNote) {
+        ctx.font = `italic 600 ${noteFont}px Arial, sans-serif`;
+        if (ctx.measureText(displayNote).width > maxNoteWidth) {
+          while (displayNote.length > 1 && ctx.measureText(displayNote + '…').width > maxNoteWidth) {
+            displayNote = displayNote.slice(0, -1);
+          }
+          displayNote += '…';
+        }
+      }
+
+      const noteBlockHeight = displayNote ? noteLineHeight + 6 * scale : 0;
+      const x = padding;
+      const y = height - padding - badgeHeight - 18 * scale - lineHeight - noteBlockHeight;
+
+      const panelHeight = badgeHeight + lineHeight + 34 * scale + noteBlockHeight;
+      const panelWidth = Math.min(width - padding * 2, Math.max(badgeWidth, 430 * scale));
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.62)';
+      roundRect(ctx, x - 10 * scale, y - 12 * scale, panelWidth, panelHeight, 13 * scale);
+      ctx.fill();
+
+      ctx.fillStyle = '#facc15';
+      roundRect(ctx, x, y, badgeWidth, badgeHeight, 9 * scale);
+      ctx.fill();
+      ctx.fillStyle = '#111827';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold ${badgeFont}px Arial, sans-serif`;
+      ctx.fillText(badgeText, x + 15 * scale, y + badgeHeight / 2);
+
+      ctx.font = `600 ${dateFont}px Arial, sans-serif`;
+      ctx.fillStyle = '#ffffff';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(dateText, x, y + badgeHeight + 29 * scale);
+
+      if (displayNote) {
+        ctx.font = `italic 600 ${noteFont}px Arial, sans-serif`;
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText(displayNote, x, y + badgeHeight + 29 * scale + noteLineHeight);
+      }
+
+      ctx.restore();
+    }
+
+    function roundRect(context, x, y, width, height, radius) {
+      context.beginPath();
+      context.moveTo(x + radius, y);
+      context.arcTo(x + width, y, x + width, y + height, radius);
+      context.arcTo(x + width, y + height, x, y + height, radius);
+      context.arcTo(x, y + height, x, y, radius);
+      context.arcTo(x, y, x + width, y, radius);
+      context.closePath();
+    }
+
+    function showResult(date, note) {
+      if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
+      canvas.toBlob(blob => {
+        if (!blob) {
+          statusText.textContent = 'Không thể tạo ảnh. Vui lòng thử lại.';
+          return;
+        }
+        currentBlob = blob;
+        currentNote = (note || '').trim();
+        currentObjectUrl = URL.createObjectURL(blob);
+        preview.src = currentObjectUrl;
+        preview.hidden = false;
+        emptyPreview.hidden = true;
+        meta.style.display = 'block';
+        checkinTime.textContent = formatDateTime(date);
+        checkinNote.textContent = currentNote || '—';
+        downloadButton.disabled = false;
+        statusText.textContent = 'Đã tạo ảnh check-in. Hãy nhấn nút tải về để lưu vào thiết bị.';
+      }, 'image/jpeg', 0.94);
+    }
+
+    function captureFromCamera() {
+      if (!cameraStream || !video.videoWidth) return;
+      const createdAt = new Date();
+      const note = noteInput.value;
+      drawStamp(video, video.videoWidth, video.videoHeight, createdAt, note);
+      showResult(createdAt, note);
+    }
+
+    function loadSelectedImage(file) {
+      if (!file || !file.type.startsWith('image/')) return;
+      const imageUrl = URL.createObjectURL(file);
+      const image = new Image();
+      image.onload = () => {
+        const createdAt = new Date();
+        const note = noteInput.value;
+        drawStamp(image, image.naturalWidth, image.naturalHeight, createdAt, note);
+        showResult(createdAt, note);
+        URL.revokeObjectURL(imageUrl);
+      };
+      image.onerror = () => {
+        statusText.textContent = 'Không đọc được ảnh đã chọn.';
+        URL.revokeObjectURL(imageUrl);
+      };
+      image.src = imageUrl;
+    }
+
+    function downloadImage() {
+      if (!currentBlob) return;
+      const now = new Date();
+      const pad = value => String(value).padStart(2, '0');
+      const filename = `check-in-${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}.jpg`;
+      const url = URL.createObjectURL(currentBlob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    startButton.addEventListener('click', startCamera);
+    captureButton.addEventListener('click', captureFromCamera);
+    stopButton.addEventListener('click', stopCamera);
+    fileInput.addEventListener('change', event => {
+      const file = event.target.files?.[0];
+      if (file) loadSelectedImage(file);
+      fileInput.value = '';
+    });
+    downloadButton.addEventListener('click', downloadImage);
+    window.addEventListener('pagehide', stopCamera);
+  </script>
+</body>
+</html>
