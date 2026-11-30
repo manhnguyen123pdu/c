@@ -17,6 +17,8 @@
     .panel h2{font-size:18px;margin:0 0 15px}
     .stage{position:relative;background:#0b1220;border-radius:14px;overflow:hidden;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center}
     video,.preview{width:100%;height:100%;object-fit:contain;display:block}
+    /* Lật ngang khi dùng camera trước (selfie) */
+    video.mirror{transform:scaleX(-1)}
     .placeholder{color:#cbd5e1;text-align:center;padding:20px;line-height:1.6}
     .placeholder span{font-size:42px;display:block;margin-bottom:8px}
     .actions{display:flex;flex-wrap:wrap;gap:9px;margin-top:15px}
@@ -71,11 +73,13 @@
         <div class="actions">
           <button class="primary" id="startCamera">▶ Bật camera</button>
           <button class="secondary" id="capture" disabled>● Chụp check-in</button>
+          <!-- Nút đổi camera trước/sau -->
+          <button class="darkbtn" id="switchCamera" disabled>🔄 Đổi camera</button>
           <button class="darkbtn" id="stopCamera" disabled>■ Tắt camera</button>
           <label class="upload-label" for="fileInput">↑ Chọn ảnh</label>
           <input id="fileInput" type="file" accept="image/*" />
         </div>
-        <p class="hint">Trên điện thoại, camera sau sẽ được ưu tiên. Trình duyệt cần được cấp quyền camera; khi đưa website lên mạng, hãy sử dụng HTTPS.</p>
+        <p class="hint">Trên điện thoại, camera sau sẽ được ưu tiên. Nhấn “Đổi camera” để chuyển sang camera trước (selfie). Trình duyệt cần được cấp quyền camera; khi đưa website lên mạng, hãy sử dụng HTTPS.</p>
         <div class="status" id="status" aria-live="polite"></div>
       </div>
 
@@ -109,6 +113,7 @@
     const emptyPreview = document.getElementById('emptyPreview');
     const startButton = document.getElementById('startCamera');
     const captureButton = document.getElementById('capture');
+    const switchButton = document.getElementById('switchCamera');
     const stopButton = document.getElementById('stopCamera');
     const downloadButton = document.getElementById('download');
     const fileInput = document.getElementById('fileInput');
@@ -123,11 +128,22 @@
     let currentObjectUrl = null;
     let currentNote = '';
 
+    // Trạng thái camera
+    let currentFacing = 'environment'; // 'environment' = sau, 'user' = trước
+    let videoDevices = [];             // danh sách camera (nếu có nhiều)
+    let deviceIndex = 0;               // chỉ số camera đang dùng
+    let hasMultipleCameras = false;
+
     function formatDateTime(date) {
       return new Intl.DateTimeFormat('vi-VN', {
         weekday: 'long', year: 'numeric', month: '2-digit', day: '2-digit',
         hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
       }).format(date);
+    }
+
+    function updateMirror() {
+      // Camera trước: lật ngang khung xem trước cho giống gương
+      video.classList.toggle('mirror', currentFacing === 'user');
     }
 
     function stopCamera() {
@@ -137,45 +153,134 @@
       }
       video.srcObject = null;
       video.hidden = true;
+      video.classList.remove('mirror');
       cameraPlaceholder.hidden = false;
       captureButton.disabled = true;
+      switchButton.disabled = true;
       stopButton.disabled = true;
       startButton.disabled = false;
     }
 
-    async function startCamera() {
+    // Liệt kê các camera có sẵn (cần quyền camera trước để thấy nhãn)
+    async function loadVideoDevices() {
+      if (!navigator.mediaDevices?.enumerateDevices) return;
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        videoDevices = devices.filter(d => d.kind === 'videoinput');
+        hasMultipleCameras = videoDevices.length > 1;
+      } catch (e) {
+        videoDevices = [];
+        hasMultipleCameras = false;
+      }
+    }
+
+    async function startCamera(facing = currentFacing) {
       if (!navigator.mediaDevices?.getUserMedia) {
         statusText.textContent = 'Trình duyệt không hỗ trợ camera hoặc trang web chưa chạy trên HTTPS/localhost.';
         return;
       }
+      // Dừng stream cũ (nếu đang chạy) trước khi mở camera mới
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(track => track.stop());
+        cameraStream = null;
+      }
       try {
         statusText.textContent = 'Đang kết nối camera...';
+        currentFacing = facing;
         cameraStream = await navigator.mediaDevices.getUserMedia({
           audio: false,
-          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+          video: {
+            facingMode: { ideal: facing },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 }
+          }
         });
         video.srcObject = cameraStream;
         video.hidden = false;
         cameraPlaceholder.hidden = true;
+        updateMirror();
         await video.play();
+
         captureButton.disabled = false;
         stopButton.disabled = false;
         startButton.disabled = true;
-        statusText.textContent = 'Camera đã sẵn sàng. Hãy căn chỉnh rồi nhấn “Chụp check-in”.';
+
+        // Sau khi có quyền, kiểm tra xem thiết bị có nhiều camera không
+        await loadVideoDevices();
+        // Ưu tiên hiển thị nút đổi camera nếu có nhiều camera
+        switchButton.disabled = !hasMultipleCameras && videoDevices.length < 2
+          ? false  // vẫn cho phép thử đổi facingMode (một số máy báo 1 device nhưng vẫn đổi được)
+          : false;
+
+        statusText.textContent = currentFacing === 'user'
+          ? 'Đang dùng camera trước. Nhấn “Đổi camera” để quay lại camera sau.'
+          : 'Camera đã sẵn sàng. Hãy căn chỉnh rồi nhấn “Chụp check-in”.';
       } catch (error) {
         let message = 'Không thể mở camera.';
         if (error.name === 'NotAllowedError') message = 'Bạn chưa cấp quyền sử dụng camera. Hãy cho phép camera trong trình duyệt.';
         if (error.name === 'NotFoundError') message = 'Không tìm thấy camera trên thiết bị.';
+        if (error.name === 'OverconstrainedError') message = 'Thiết bị không hỗ trợ camera này. Hãy thử đổi camera.';
         statusText.textContent = message;
         stopCamera();
       }
     }
 
-    function drawStamp(source, width, height, date, note) {
+    // Xoay vòng camera: ưu tiên đổi facingMode; nếu thiết bị có nhiều deviceId thì xoay theo deviceId
+    async function switchCamera() {
+      if (!cameraStream) return;
+
+      // Nếu có nhiều camera vật lý -> xoay theo deviceId để chắc chắn đổi được
+      if (videoDevices.length > 1) {
+        deviceIndex = (deviceIndex + 1) % videoDevices.length;
+        const device = videoDevices[deviceIndex];
+        // Cập nhật facing ước lượng dựa trên nhãn (không đáng tin tuyệt đối)
+        const label = (device.label || '').toLowerCase();
+        if (label.includes('front') || label.includes('trước') || label.includes('selfie')) {
+          currentFacing = 'user';
+        } else if (label.includes('back') || label.includes('sau') || label.includes('rear')) {
+          currentFacing = 'environment';
+        } else {
+          // Không rõ -> đảo trạng thái hiện tại
+          currentFacing = currentFacing === 'user' ? 'environment' : 'user';
+        }
+
+        if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
+        try {
+          statusText.textContent = 'Đang chuyển camera...';
+          cameraStream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { deviceId: { exact: device.deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+          });
+          video.srcObject = cameraStream;
+          updateMirror();
+          await video.play();
+          statusText.textContent = `Đã chuyển sang camera ${deviceIndex + 1}/${videoDevices.length}.`;
+        } catch (err) {
+          statusText.textContent = 'Không chuyển được camera. Đang thử lại bằng facingMode...';
+          // fallback: đổi facingMode
+          await startCamera(currentFacing === 'user' ? 'environment' : 'user');
+        }
+        return;
+      }
+
+      // Chỉ có 1 camera (hoặc không rõ) -> đổi facingMode
+      const nextFacing = currentFacing === 'user' ? 'environment' : 'user';
+      await startCamera(nextFacing);
+    }
+
+    function drawStamp(source, width, height, date, note, mirror) {
       canvas.width = width;
       canvas.height = height;
       ctx.clearRect(0, 0, width, height);
+
+      // Nếu là camera trước (mirror) thì lật ảnh khi vẽ để khớp với khung xem trước
+      ctx.save();
+      if (mirror) {
+        ctx.translate(width, 0);
+        ctx.scale(-1, 1);
+      }
       ctx.drawImage(source, 0, 0, width, height);
+      ctx.restore();
 
       const scale = Math.max(1, width / 1000);
       const padding = 22 * scale;
@@ -185,7 +290,7 @@
       const lineHeight = 29 * scale;
       const noteLineHeight = 25 * scale;
       const dateText = formatDateTime(date);
-      const badgeText = 'CHECK';
+      const badgeText = 'CHECK-IN';
       const noteText = (note || '').trim();
 
       ctx.save();
@@ -193,7 +298,7 @@
       const badgeWidth = ctx.measureText(badgeText).width + 30 * scale;
       const badgeHeight = 42 * scale;
 
-      // Đo ghi chú (cắt bớt nếu quá dài) để tính kích thước panel
+      // Đo ghi chú (cắt bớt nếu quá dài)
       const maxNoteWidth = Math.min(width - padding * 2 - 20 * scale, 520 * scale);
       let displayNote = noteText;
       if (displayNote) {
@@ -273,7 +378,8 @@
       if (!cameraStream || !video.videoWidth) return;
       const createdAt = new Date();
       const note = noteInput.value;
-      drawStamp(video, video.videoWidth, video.videoHeight, createdAt, note);
+      const mirror = currentFacing === 'user'; // camera trước -> lật ảnh cho khớp khung xem trước
+      drawStamp(video, video.videoWidth, video.videoHeight, createdAt, note, mirror);
       showResult(createdAt, note);
     }
 
@@ -284,7 +390,8 @@
       image.onload = () => {
         const createdAt = new Date();
         const note = noteInput.value;
-        drawStamp(image, image.naturalWidth, image.naturalHeight, createdAt, note);
+        // Ảnh chọn từ thiết bị: không lật
+        drawStamp(image, image.naturalWidth, image.naturalHeight, createdAt, note, false);
         showResult(createdAt, note);
         URL.revokeObjectURL(imageUrl);
       };
@@ -310,8 +417,9 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    startButton.addEventListener('click', startCamera);
+    startButton.addEventListener('click', () => startCamera('environment'));
     captureButton.addEventListener('click', captureFromCamera);
+    switchButton.addEventListener('click', switchCamera);
     stopButton.addEventListener('click', stopCamera);
     fileInput.addEventListener('change', event => {
       const file = event.target.files?.[0];
